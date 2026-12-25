@@ -130,7 +130,7 @@ export class RaycastVehicle {
         // timestep can otherwise gain energy on a hard landing and "explode". Capping per-wheel
         // suspension force to a generous multiple of the vehicle's static per-wheel load keeps
         // the stiffness/damping tunable without ever letting one bad frame launch the chassis.
-        const maxSuspensionForce = (cfg.mass * 9.81 * 2.5) / 4;
+        const maxSuspensionForce = (cfg.mass * 9.81 * 1.8) / 4;
         const suspensionForceMag = THREE.MathUtils.clamp(springForce + dampingForce, 0, maxSuspensionForce);
         const suspensionForce = up.clone().multiplyScalar(suspensionForceMag);
         this.body.addForceAtPoint(suspensionForce, wheel.contactPoint, true);
@@ -191,7 +191,7 @@ export class RaycastVehicle {
     // Safety clamp: a raycast vehicle can spike for one frame if it spawns slightly embedded in
     // terrain or straddles a chunk boundary during streaming. Cap speed rather than let a single
     // bad frame turn into a flung, unrecoverable vehicle.
-    const capSpeed = (cfg.maxSpeedKmh / 3.6) * 1.5;
+    const capSpeed = (cfg.maxSpeedKmh / 3.6) * 1.2;
     const v = this.body.linvel();
     const speedSq = v.x * v.x + v.y * v.y + v.z * v.z;
     if (speedSq > capSpeed * capSpeed) {
@@ -200,7 +200,7 @@ export class RaycastVehicle {
     }
     const av = this.body.angvel();
     const angSpeedSq = av.x * av.x + av.y * av.y + av.z * av.z;
-    const capAng = 6; // rad/s
+    const capAng = 2.5; // rad/s
     if (angSpeedSq > capAng * capAng) {
       const scale = capAng / Math.sqrt(angSpeedSq);
       this.body.setAngvel({ x: av.x * scale, y: av.y * scale, z: av.z * scale }, true);

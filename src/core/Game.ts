@@ -76,6 +76,24 @@ export class Game {
 
   private spawnPlayerVehicle(pos: THREE.Vector3, yaw = 0): void {
     this.vehicle = new Vehicle(this.physics, this.renderer.scene, PICKUP_TRUCK, pos, yaw);
+    this.settleVehicle();
+  }
+
+  /**
+   * Runs the suspension physics silently for a few fixed steps right after spawn (with no
+   * input, handbrake held) so the chassis settles onto the terrain BEFORE the player ever sees
+   * or controls it, then hard-resets velocity to zero. This absorbs any first-frame transient
+   * (a cold Rapier broadphase, a long asset-load pause before the first real frame on a phone,
+   * suspension finding its rest length) so the player never sees or feels it.
+   */
+  private settleVehicle(): void {
+    const neutralInput = { throttle: 0, brake: 0, steer: 0, handbrake: true };
+    for (let i = 0; i < 40; i++) {
+      this.vehicle.physics.step(this.clock.fixedStep, neutralInput);
+      this.physics.step();
+    }
+    this.vehicle.physics.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.vehicle.physics.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   }
 
   private startNewGame(): void {

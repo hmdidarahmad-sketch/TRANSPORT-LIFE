@@ -1,0 +1,15 @@
+[
+  {
+    "id": "cargo_001",
+    "name": "Riverside Supply Run",
+    "description": "Pick up cargo at the Riverside Warehouse and deliver it to the City Depot.",
+    "type": "cargo_delivery",
+    "startLocationId": "garage_1",
+    "pickupLocationId": "warehouse_1",
+    "destinationLocationId": "city_depot",
+    "requiredVehicleCategory": "any",
+    "reward": 450,
+    "rewardXp": 60,
+    "timeLimitSeconds": null
+  }
+]

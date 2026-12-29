@@ -87,7 +87,9 @@ export class World {
       { id: 'warehouse_1', name: 'Riverside Warehouse', position: at(10, 10), kind: 'warehouse' },
       { id: 'city_depot', name: 'City Depot', position: at(190, 130), kind: 'destination' },
       { id: 'fuel_1', name: 'Hillside Fuel Station', position: at(150, -30), kind: 'fuel' },
-      { id: 'garage_1', name: 'Main Garage', position: at(-10, 40), kind: 'garage' }
+      // On the loop road's west edge (x=0, road runs z=0..120, half-width 4.5m) rather than
+      // 10m off into the rough terrain, so the player spawns on the road, not beside it.
+      { id: 'garage_1', name: 'Main Garage', position: at(0, 40), kind: 'garage' }
     );
   }
 

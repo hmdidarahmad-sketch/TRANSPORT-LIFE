@@ -52,6 +52,7 @@ export class Game {
     this.input.onCameraToggle = () => this.camera.toggleMode();
     this.input.onPause = () => this.togglePause();
 
+    this.bindCameraLook();
     this.setQualityForDevice();
 
     const hasSave = await this.saves.hasSave(SAVE_SLOTS.AUTOSAVE);
@@ -65,6 +66,38 @@ export class Game {
     });
 
     requestAnimationFrame(() => this.loop());
+  }
+
+  /**
+   * Drag anywhere on the game view (not on a HUD/touch-control button) to look around the
+   * vehicle while driving; release and the camera eases back to facing forward. Works with
+   * touch, mouse and pen via the Pointer Events API so it needs no separate mobile/desktop path.
+   */
+  private bindCameraLook(): void {
+    let activePointerId: number | null = null;
+    let lastX = 0;
+    const yawPerPixel = 0.0045;
+
+    this.canvas.style.touchAction = 'none';
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.state !== 'playing') return;
+      activePointerId = e.pointerId;
+      lastX = e.clientX;
+    });
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - lastX;
+      lastX = e.clientX;
+      this.camera.addYaw(-dx * yawPerPixel);
+    });
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      this.camera.releaseDrag();
+    };
+    this.canvas.addEventListener('pointerup', end);
+    this.canvas.addEventListener('pointercancel', end);
   }
 
   private setQualityForDevice(): void {

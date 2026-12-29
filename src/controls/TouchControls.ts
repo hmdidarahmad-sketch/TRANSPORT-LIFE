@@ -22,8 +22,6 @@ export class TouchControls {
       <div class="touch-aux">
         <button class="touch-btn small" id="btnHandbrake">HB</button>
         <button class="touch-btn small" id="btnReverse">R</button>
-        <button class="touch-btn small" id="btnCamera">CAM</button>
-        <button class="touch-btn small" id="btnPause">⏸</button>
       </div>
     `;
     container.appendChild(this.root);
@@ -35,8 +33,8 @@ export class TouchControls {
     this.bindButton('#btnBrake', (held) => (input.touchBrake = held ? 1 : 0));
     this.bindButton('#btnReverse', (held) => (input.touchThrottle = held ? -1 : (input.touchThrottle > 0 ? input.touchThrottle : 0)));
     this.bindButton('#btnHandbrake', (held) => (input.touchHandbrake = held));
-    this.bindButton('#btnCamera', (held) => held && input.onCameraToggle?.());
-    this.bindButton('#btnPause', (held) => held && input.onPause?.());
+    // Camera toggle and pause are handled by the always-visible hud-top-right icons
+    // (📷 / ⏸), which work for both touch and mouse — no separate touch-only copy needed.
 
     input.setTouchActive(this.isTouchDevice());
     if (!this.isTouchDevice()) this.root.style.display = 'none';

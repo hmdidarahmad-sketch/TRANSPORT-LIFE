@@ -24,7 +24,7 @@ const LOCATION_PADS: { x: number; z: number; radius: number }[] = [
   { x: 10, z: 10, radius: 30 }, // warehouse_1
   { x: 190, z: 130, radius: 30 }, // city_depot
   { x: 150, z: -30, radius: 30 }, // fuel_1
-  { x: -10, z: 40, radius: 30 } // garage_1
+  { x: 0, z: 40, radius: 30 } // garage_1 (moved onto the road)
 ];
 
 function rawTerrainHeight(noise: Noise2D, worldX: number, worldZ: number): number {

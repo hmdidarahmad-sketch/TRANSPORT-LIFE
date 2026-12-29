@@ -24,10 +24,13 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .menu-btn.primary { background: linear-gradient(180deg, #f2a93b, #c97d1c); color: #231405; }
 
 /* ---------- HUD ---------- */
-.hud { position: absolute; inset: 0; color: #fff; }
+/* The HUD only displays info (stats, speed, minimap) -- it must not swallow taps meant for the
+   canvas (camera drag-to-look) or for the touch-control buttons underneath it. Only the few
+   real buttons inside it (camera/pause toggles) opt back in to receiving clicks. */
+.hud { position: absolute; inset: 0; color: #fff; pointer-events: none; z-index: 2; }
 .hud-top-left { position: absolute; top: 14px; left: 14px; background: rgba(10,14,22,0.55); padding: 8px 14px; border-radius: 10px; font-size: 0.85rem; line-height: 1.5; backdrop-filter: blur(4px); }
 .hud-top-right { position: absolute; top: 14px; right: 14px; display: flex; gap: 8px; }
-.hud-icon-btn { width: 40px; height: 40px; border-radius: 10px; background: rgba(10,14,22,0.55); border: none; color: #fff; font-size: 1.1rem; }
+.hud-icon-btn { width: 40px; height: 40px; border-radius: 10px; background: rgba(10,14,22,0.55); border: none; color: #fff; font-size: 1.1rem; pointer-events: auto; }
 .hud-speedo { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(10,14,22,0.55); padding: 10px 22px; border-radius: 16px; text-align: center; min-width: 140px; }
 .hud-speedo .value { font-size: 1.8rem; font-weight: 800; }
 .hud-speedo .unit { font-size: 0.75rem; opacity: 0.7; }
@@ -39,15 +42,21 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .hud-minimap canvas { width: 100%; height: 100%; }
 
 /* ---------- Touch Controls ---------- */
-.touch-controls { position: absolute; inset: 0; pointer-events: none; }
+/* z-index above .hud (2) so no HUD panel can visually cover a control button, on top of the
+   pointer-events fix above that already stops the HUD from intercepting the taps. */
+.touch-controls { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
 .touch-controls > * { pointer-events: auto; }
 .touch-steer-base { position: absolute; left: 20px; bottom: 90px; width: 110px; height: 60px; border-radius: 30px; background: rgba(255,255,255,0.12); display: flex; align-items: center; }
 .touch-steer-knob { width: 50px; height: 50px; border-radius: 50%; background: rgba(255,255,255,0.35); margin-left: 5px; transition: transform 0.05s linear; }
-.touch-pedals { position: absolute; right: 20px; bottom: 30px; display: flex; gap: 10px; }
+/* Pulled in from the very edge and raised clear of the circular minimap (bottom:20/right:14,
+   110px across), which used to sit directly under the gas/brake pedals. */
+.touch-pedals { position: absolute; right: 140px; bottom: 30px; display: flex; gap: 10px; }
 .touch-btn { border: none; border-radius: 14px; font-weight: 800; color: #fff; }
 .touch-btn.gas { width: 86px; height: 86px; background: rgba(90,200,120,0.55); font-size: 0.8rem; }
 .touch-btn.brake { width: 72px; height: 72px; align-self: flex-end; background: rgba(224,90,78,0.6); font-size: 0.75rem; }
-.touch-aux { position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px; display: flex; gap: 8px; }
+/* Handbrake/reverse sit above the steering wheel instead of bottom-center, where they used to
+   overlap the speedometer panel and get visually buried under it. */
+.touch-aux { position: absolute; left: 20px; bottom: 170px; display: flex; gap: 8px; }
 .touch-btn.small { width: 44px; height: 44px; font-size: 0.75rem; background: rgba(255,255,255,0.18); border-radius: 10px; }
 
 .pause-overlay { position: absolute; inset: 0; background: rgba(5,8,14,0.78); display: flex; align-items: center; justify-content: center; color: #fff; }

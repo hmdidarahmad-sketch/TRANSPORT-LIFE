@@ -11,18 +11,52 @@ export interface TerrainSample {
   onRoad: boolean;
 }
 
-export function sampleHeight(noise: Noise2D, roads: RoadNetwork, worldX: number, worldZ: number): TerrainSample {
+/**
+ * Gameplay locations (garage, warehouse, depot, fuel station) must sit on genuinely flat ground:
+ * a vehicle spawning or parking on even a moderate slope can slide, or rest tilted against the
+ * incline rather than flat on its underside, which is exactly what was causing the vehicle to
+ * end up stuck away from where the game expected the ground to be. The road network already
+ * flattens a corridor along roads, but a location a little off that corridor (as some of these
+ * are) can still sit on a raw, unflattened slope. Each pad below carves an explicit flat disc,
+ * independent of roads, centered on that exact location.
+ */
+const LOCATION_PADS: { x: number; z: number; radius: number }[] = [
+  { x: 10, z: 10, radius: 30 }, // warehouse_1
+  { x: 190, z: 130, radius: 30 }, // city_depot
+  { x: 150, z: -30, radius: 30 }, // fuel_1
+  { x: -10, z: 40, radius: 30 } // garage_1
+];
+
+function rawTerrainHeight(noise: Noise2D, worldX: number, worldZ: number): number {
   const macro = noise.fbm(worldX * 0.0022, worldZ * 0.0022, 5, 2.1, 0.5) * 42; // mountains/valleys
   const detail = noise.fbm(worldX * 0.02, worldZ * 0.02, 3, 2.0, 0.5) * 2.2; // small bumps
-  let h = macro + detail;
+  return macro + detail;
+}
+
+export function sampleHeight(noise: Noise2D, roads: RoadNetwork, worldX: number, worldZ: number): TerrainSample {
+  let h = rawTerrainHeight(noise, worldX, worldZ);
 
   const { dist, width } = roads.distanceTo(worldX, worldZ);
   const halfRoad = width / 2;
-  const blend = THREE.MathUtils.clamp(1 - (dist - halfRoad) / 10, 0, 1); // smooth 10m shoulder blend
+  const blend = THREE.MathUtils.clamp(1 - (dist - halfRoad) / 18, 0, 1); // smooth, wide shoulder blend
   if (blend > 0) {
     const roadHeight = 0; // roads run near the valley floor
     h = THREE.MathUtils.lerp(h, roadHeight, blend);
   }
+
+  // Flatten a disc around each gameplay location, on top of any road blending, so a vehicle can
+  // always spawn or park resting flat instead of on a slope.
+  for (const pad of LOCATION_PADS) {
+    const dx = worldX - pad.x;
+    const dz = worldZ - pad.z;
+    const padDist = Math.sqrt(dx * dx + dz * dz);
+    if (padDist < pad.radius) {
+      const anchorHeight = rawTerrainHeight(noise, pad.x, pad.z);
+      const padBlend = 1 - THREE.MathUtils.smoothstep(padDist, pad.radius * 0.5, pad.radius);
+      h = THREE.MathUtils.lerp(h, anchorHeight, padBlend);
+    }
+  }
+
   return { height: h, onRoad: dist <= halfRoad };
 }
 

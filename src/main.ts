@@ -1,7 +1,13 @@
 import { Game } from './core/Game';
 
+import RAPIER from '@dimforge/rapier3d-compat';
+
 const canvas = document.getElementById('render-canvas') as HTMLCanvasElement;
 const game = new Game(canvas);
+if ((import.meta as any).env?.DEV || (window as any).__TL_DEBUG) {
+  (window as any).__game = game;
+  (window as any).__RAPIER = RAPIER;
+}
 game.init().catch((err) => {
   console.error('Failed to start Transport Life 3D', err);
   const root = document.getElementById('ui-root')!;

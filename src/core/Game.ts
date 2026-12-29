@@ -32,6 +32,7 @@ export class Game {
   private clock = new Clock();
   private state: GameState = 'menu';
   private autosaveTimer = 0;
+  private stuckAirborneTimer = 0;
 
   constructor(private canvas: HTMLCanvasElement) {}
 
@@ -74,26 +75,112 @@ export class Game {
     else this.renderer.setQuality('HIGH');
   }
 
+  /**
+   * Casts a real physics ray straight down through the ALREADY-LOADED terrain colliders at
+   * (x, z) to find the true collider surface height. We deliberately do not trust the smooth
+   * analytic noise function for this (that's only used to place gameplay markers and build the
+   * visual mesh) -- the actual Rapier heightfield collider is a faceted, discretized version of
+   * that same function, and on a steep slope the two can disagree by more than a meter at any
+   * single exact point. Spawning from the analytic height was the root cause of the vehicle
+   * ending up stuck floating well above (or, in principle, below) the real ground: physics ran
+   * against a surface that silently wasn't where the gameplay code thought it was. Grounding the
+   * spawn in a real raycast against the real collider removes that whole class of mismatch.
+   * Returns null if the ray finds nothing (e.g. terrain not streamed in yet at this x,z).
+   */
+  private findGroundY(x: number, z: number, excludeBody?: RAPIER.RigidBody, searchFromY = 400): number | null {
+    const origin = { x, y: searchFromY, z };
+    const dir = { x: 0, y: -1, z: 0 };
+    const ray = new RAPIER.Ray(origin, dir);
+    // Must exclude the vehicle's own body once it exists, or a ray cast down through it hits its
+    // own roof first and "finds" the car instead of the terrain under it.
+    const hit = this.physics.castRay(ray, searchFromY * 2, true, undefined, undefined, undefined, excludeBody);
+    if (!hit) return null;
+    return origin.y - hit.timeOfImpact;
+  }
+
   private spawnPlayerVehicle(pos: THREE.Vector3, yaw = 0): void {
-    this.vehicle = new Vehicle(this.physics, this.renderer.scene, PICKUP_TRUCK, pos, yaw);
-    this.settleVehicle();
+    // Ground-truth the spawn height against the real collider before the vehicle ever exists,
+    // so it can never be created already overlapping (or hovering far above) the terrain.
+    const groundY = this.findGroundY(pos.x, pos.z);
+    const halfHeight = PICKUP_TRUCK.bodySize[1] / 2;
+    const spawnClearance = 0.35; // small gap so it visibly, gently settles rather than spawning already touching
+    const correctedPos = pos.clone();
+    if (groundY !== null) {
+      correctedPos.y = groundY + halfHeight + spawnClearance;
+    }
+    this.vehicle = new Vehicle(this.physics, this.renderer.scene, PICKUP_TRUCK, correctedPos, yaw);
+    this.settleVehicle(groundY, halfHeight);
   }
 
   /**
-   * Runs the suspension physics silently for a few fixed steps right after spawn (with no
-   * input, handbrake held) so the chassis settles onto the terrain BEFORE the player ever sees
-   * or controls it, then hard-resets velocity to zero. This absorbs any first-frame transient
-   * (a cold Rapier broadphase, a long asset-load pause before the first real frame on a phone,
-   * suspension finding its rest length) so the player never sees or feels it.
+   * Runs the vehicle physics silently for a few fixed steps right after spawn (handbrake held,
+   * no throttle/steer) so the chassis settles onto the terrain BEFORE the player ever sees or
+   * controls it. As a hard safety net -- since a single bad contact-resolution step on spawn can
+   * still, in principle, fling the body away from the real ground before it has a chance to
+   * settle -- we re-measure the real ground under the vehicle afterwards and, if it isn't
+   * resting within tolerance of it, snap it directly onto the measured surface and zero all
+   * velocity. This makes "car ends up floating/sunk away from the ground" structurally
+   * impossible: whatever happened during the settle steps, the car is placed on real ground
+   * before the player ever sees it.
    */
-  private settleVehicle(): void {
+  private settleVehicle(groundYAtSpawn: number | null, halfHeight: number): void {
     const neutralInput = { throttle: 0, brake: 0, steer: 0, handbrake: true };
     for (let i = 0; i < 40; i++) {
       this.vehicle.physics.step(this.clock.fixedStep, neutralInput);
       this.physics.step();
+      this.vehicle.physics.clampVelocity();
     }
     this.vehicle.physics.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.vehicle.physics.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+    // Safety net: re-measure the ground directly under wherever the vehicle ended up (it may
+    // have drifted a little horizontally during settling), and if it isn't resting within a
+    // small tolerance of that real surface, snap it there outright.
+    const pos = this.vehicle.physics.body.translation();
+    const groundNow = this.findGroundY(pos.x, pos.z, this.vehicle.physics.body) ?? groundYAtSpawn;
+    if (groundNow !== null) {
+      const expectedY = groundNow + halfHeight;
+      if (Math.abs(pos.y - expectedY) > 0.15) {
+        this.vehicle.physics.body.setTranslation({ x: pos.x, y: expectedY + 0.02, z: pos.z }, true);
+        this.vehicle.physics.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        this.vehicle.physics.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      }
+    }
+  }
+
+  /**
+   * Generalizes the spawn safety net to the whole map, not just the garage: anywhere the terrain
+   * generator's analytic function and the real discretized collider disagree enough (steep,
+   * unflattened terrain far from a gameplay location), the vehicle can come to rest -- at very
+   * low or zero velocity, exactly like a vehicle resting normally -- without actually being within
+   * reach of the real ground, i.e. visibly floating. Rather than try to eliminate every possible
+   * terrain mismatch everywhere on an open, procedurally generated map, this watches for that
+   * specific signature (resting, but not grounded, for more than a moment) during ordinary play
+   * and corrects it the same way the spawn code does: measure the real ground with a physics
+   * raycast and place the vehicle on it. This makes "stuck floating" structurally impossible
+   * anywhere on the map, not just at spawn.
+   */
+  private watchForStuckInAir(dt: number): void {
+    const body = this.vehicle.physics.body;
+    const v = body.linvel();
+    const speedSq = v.x * v.x + v.y * v.y + v.z * v.z;
+    const resting = speedSq < 0.3 * 0.3; // under ~1 km/h
+    if (!this.vehicle.physics.grounded && resting) {
+      this.stuckAirborneTimer += dt;
+    } else {
+      this.stuckAirborneTimer = 0;
+    }
+    if (this.stuckAirborneTimer > 1.5) {
+      const pos = body.translation();
+      const groundY = this.findGroundY(pos.x, pos.z, body);
+      if (groundY !== null) {
+        const halfHeight = this.vehicle.config.bodySize[1] / 2;
+        body.setTranslation({ x: pos.x, y: groundY + halfHeight + 0.02, z: pos.z }, true);
+        body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      }
+      this.stuckAirborneTimer = 0;
+    }
   }
 
   private startNewGame(): void {
@@ -174,6 +261,8 @@ export class Game {
         const vInput = this.input.getVehicleInput(speed);
         this.vehicle.fixedUpdate(dt, vInput);
         this.physics.step();
+        this.vehicle.physics.clampVelocity(); // catch a violent contact impulse from this step immediately, not a frame late
+        this.watchForStuckInAir(dt);
 
         this.missions.update(this.vehicle.physics.position());
         this.world.update(this.vehicle.physics.position());

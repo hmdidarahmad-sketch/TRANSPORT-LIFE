@@ -21,12 +21,18 @@ export interface VehicleInput {
 }
 
 /**
- * A real raycast vehicle: one dynamic rigid body plus four suspension raycasts.
- * Each wheel casts down from the chassis, applies a spring+damper suspension force at the
- * contact point, then engine/brake/steering forces are resolved against tire friction.
- * This is the standard arcade-leaning-toward-sim technique used because Rapier's JS bindings
- * do not expose a built-in vehicle controller; it still drives the actual rigid body via forces,
- * never by setting position directly.
+ * A real dynamic-rigid-body vehicle, driven by real forces/torques -- but unlike a classic
+ * four-wheel raycast suspension, "staying on the ground" is handled by Rapier's own, battle
+ * tested contact/friction solver (the chassis collider directly touches the terrain), not by a
+ * hand-rolled spring-damper. An earlier version used four independent raycast suspensions with
+ * custom spring/damper forces; across repeated real-device testing it kept finding ways to
+ * destabilize (launching into the air, floating and spinning) because four uncoordinated
+ * explicit springs integrated at a fixed 60Hz timestep are a genuinely hard thing to keep stable
+ * across every device's frame timing. Handing "resting on the ground" to Rapier's own solver
+ * removes that whole failure class; engine/steering/braking are still applied as real forces and
+ * torques on a real dynamic body, so this is still simulated, not scripted, movement. The wheel
+ * meshes are still driven from real contact/grounded state for their rotation and steer angle --
+ * they're just no longer separate physics springs.
  */
 export class RaycastVehicle {
   readonly body: RAPIER.RigidBody;
@@ -36,6 +42,7 @@ export class RaycastVehicle {
   fuel: number;
   odometerKm = 0;
   damage = 0; // 0..1
+  grounded = false;
 
   constructor(
     private world: RAPIER.World,
@@ -47,26 +54,32 @@ export class RaycastVehicle {
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(startPos.x, startPos.y, startPos.z)
       .setRotation({ x: rot.x, y: rot.y, z: rot.z, w: rot.w })
-      .setLinearDamping(0.04)
-      .setAngularDamping(0.9)
+      .setLinearDamping(0.3)
+      .setAngularDamping(2.0)
       .setCcdEnabled(true)
-      // Lock pitch/roll (keep yaw free): four independent raycast-suspension springs with no
-      // real contact manifold between them are prone to feeding pitch/roll oscillation back into
-      // runaway energy gain at a fixed 60Hz timestep. Constraining the chassis to yaw-only is the
-      // standard stabilization used by arcade-leaning vehicle physics for exactly this failure
-      // mode -- the body is still a real dynamic rigid body driven by real forces, just with two
-      // rotational degrees of freedom removed on purpose.
+      // Lock pitch/roll (keep yaw free): a box resting on an uneven heightfield with full
+      // rotation can rock/tip, which is its own source of instability for an arcade vehicle.
+      // Yaw-only is the standard stabilization used by arcade-leaning vehicle physics.
       .enabledRotations(false, true, false);
     this.body = world.createRigidBody(bodyDesc);
 
     const [w, h, l] = config.bodySize;
+    // Friction here is chassis-vs-ground contact friction, not tire grip (engine/brake/steer are
+    // all applied directly as forces/torques on the body, independent of this). A high value
+    // (the original 1.4, combined with the terrain's 0.9) raises max static friction (mu * normal
+    // force) above the engine's forward force entirely -- Rapier's own contact solver then holds
+    // the chassis perfectly still against the applied engine force, exactly as if the handbrake
+    // were welded on, regardless of how much throttle force is applied. A lower value still keeps
+    // the vehicle from endlessly sliding at rest on a slope, without fighting propulsion.
     const colDesc = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, l / 2)
       .setDensity(1)
       .setMass(config.mass)
-      .setFriction(0.3)
-      .setRestitution(0.05);
+      .setFriction(0.1)
+      .setRestitution(0);
     world.createCollider(colDesc, this.body);
 
+    // Wheels are now visual-only (position/spin/steer for the mesh); Rapier's contact solver on
+    // the chassis collider itself is what keeps the vehicle on the ground.
     const hx = config.track / 2;
     const hz = config.wheelbase / 2;
     const dropY = -(h / 2) + 0.15;
@@ -83,6 +96,19 @@ export class RaycastVehicle {
   private tmpDir = new THREE.Vector3();
 
   step(dt: number, input: VehicleInput): void {
+    // CRITICAL: Rapier accumulates forces/torques added via addForce/addTorque across steps --
+    // it does not clear them automatically after world.step() the way some physics engines do.
+    // Without resetting them here, every call below adds ON TOP OF whatever was already queued,
+    // so the *applied* force grows by one engine-force's worth every single frame: frame 1 applies
+    // F, frame 2 applies 2F, frame 3 applies 3F, and so on, giving quadratic (not linear) velocity
+    // growth. That single missing reset is what was behind the vehicle rocketing to top speed
+    // within a fraction of a second regardless of how low enginePower was tuned, and very likely
+    // explains a good share of the explosive/unstable behavior seen in earlier iterations of this
+    // vehicle's physics too. Clearing both at the start of every step makes this frame's forces
+    // exactly this frame's forces, nothing carried over.
+    this.body.resetForces(true);
+    this.body.resetTorques(true);
+
     const cfg = this.config;
     const bodyPos = this.body.translation();
     const bodyRot = this.body.rotation();
@@ -90,130 +116,112 @@ export class RaycastVehicle {
     const chassisPos = new THREE.Vector3(bodyPos.x, bodyPos.y, bodyPos.z);
 
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
 
     const linVel = this.body.linvel();
     const velocity = new THREE.Vector3(linVel.x, linVel.y, linVel.z);
     this.speedKmh = velocity.dot(forward) * 3.6;
 
-    const maxSteer = cfg.steerAngleMax;
-    let groundedCount = 0;
-
+    // Single ground-check raycast from the chassis center, just to gate engine/steering input
+    // (no throttle while airborne) and to drive the visual wheel spin/steer -- not to hold the
+    // vehicle up; that job belongs to Rapier's own contact solver on the chassis collider.
+    this.tmpOrigin.copy(chassisPos);
+    this.tmpDir.set(0, -1, 0);
+    const groundCheckLen = cfg.bodySize[1] / 2 + 0.25;
+    const ray = new RAPIER.Ray(this.tmpOrigin, this.tmpDir);
+    const hit = this.world.castRay(ray, groundCheckLen, true, undefined, undefined, undefined, this.body);
+    this.grounded = hit !== null;
     for (const wheel of this.wheels) {
-      wheel.steerAngle = wheel.isFront ? input.steer * maxSteer : 0;
-
-      const worldLocal = wheel.localPos.clone().applyQuaternion(quat);
-      this.tmpOrigin.copy(chassisPos).add(worldLocal);
-      this.tmpDir.set(0, -1, 0).applyQuaternion(quat);
-
-      const maxLen = cfg.suspensionRestLength + cfg.wheelRadius + 0.15;
-      const ray = new RAPIER.Ray(this.tmpOrigin, this.tmpDir);
-      const hit = this.world.castRay(ray, maxLen, true, undefined, undefined, undefined, this.body);
-
-      if (hit) {
-        groundedCount++;
-        wheel.grounded = true;
-        const hitDist = hit.timeOfImpact;
-        const compressed = maxLen - hitDist - cfg.wheelRadius;
-        const springLen = THREE.MathUtils.clamp(cfg.suspensionRestLength - compressed, 0, cfg.suspensionRestLength);
-        wheel.suspensionLength = springLen;
-        wheel.contactPoint.copy(this.tmpOrigin).addScaledVector(this.tmpDir, hitDist);
-        wheel.contactNormal.set(0, 1, 0);
-
-        const compressionRatio = (cfg.suspensionRestLength - springLen) / cfg.suspensionRestLength;
-        const springForce = compressionRatio * cfg.suspensionStiffness;
-
-        const pointVel = this.pointVelocity(wheel.contactPoint, chassisPos);
-        const dampingForce = -pointVel.dot(up) * cfg.suspensionDamping;
-        // Hard safety cap: an explicit (non-implicit) spring-damper integrated at a fixed 60Hz
-        // timestep can otherwise gain energy on a hard landing and "explode". Capping per-wheel
-        // suspension force to a generous multiple of the vehicle's static per-wheel load keeps
-        // the stiffness/damping tunable without ever letting one bad frame launch the chassis.
-        const maxSuspensionForce = (cfg.mass * 9.81 * 1.8) / 4;
-        const suspensionForceMag = THREE.MathUtils.clamp(springForce + dampingForce, 0, maxSuspensionForce);
-        const suspensionForce = up.clone().multiplyScalar(suspensionForceMag);
-        this.body.addForceAtPoint(suspensionForce, wheel.contactPoint, true);
-
-        // Tire plane basis, accounting for steering on front wheels.
-        const wheelForward = forward.clone().applyAxisAngle(up, wheel.steerAngle);
-        const wheelRight = right.clone().applyAxisAngle(up, wheel.steerAngle);
-
-        const normalLoad = suspensionForceMag;
-        const grip = wheel.isFront ? cfg.tireGripFront : cfg.tireGripRear;
-
-        // Lateral friction: a bounded velocity-proportional damper (NOT a full per-step slip
-        // cancellation -- applying F = -m*v/dt to fully zero lateral velocity in one step reacts
-        // at the same timescale as the suspension spring and the other three wheels' own
-        // corrections, and the off-center application point turns each "correction" partly into
-        // extra yaw, feeding a runaway spin/launch loop). A gentle linear damper clamped by the
-        // friction circle resists sliding over several frames instead, which is stable at 60Hz.
-        const lateralSpeed = pointVel.dot(wheelRight);
-        const wheelMassShare = cfg.mass / 4;
-        const lateralDampingCoeff = wheelMassShare * 9; // tune grip "feel" via this multiplier
-        const maxLateral = normalLoad * grip;
-        const lateralForceMag = THREE.MathUtils.clamp(-lateralSpeed * lateralDampingCoeff, -maxLateral, maxLateral);
-        const lateralForce = wheelRight.clone().multiplyScalar(lateralForceMag * (input.handbrake && !wheel.isFront ? 0.15 : 1));
-        this.body.addForceAtPoint(lateralForce, wheel.contactPoint, true);
-
-        // Longitudinal: engine drive (rear-biased) and braking.
-        let longForce = 0;
-        const isDriveWheel = true; // all-wheel assist keeps Phase 1 controls forgiving
-        if (isDriveWheel && Math.abs(input.throttle) > 0.01 && this.fuel > 0) {
-          const speedFrac = THREE.MathUtils.clamp(Math.abs(this.speedKmh) / cfg.maxSpeedKmh, 0, 1);
-          const powerCurve = Math.max(0, 1 - Math.pow(speedFrac, 1.6)); // tapers to ~0 at top speed
-          longForce += input.throttle * cfg.enginePower * powerCurve * 0.25;
-        }
-        if (input.brake > 0.01) {
-          const brakeDir = -Math.sign(pointVel.dot(wheelForward));
-          longForce += brakeDir * cfg.brakeForce * input.brake * 0.25;
-        }
-        if (input.handbrake && !wheel.isFront) {
-          longForce -= pointVel.dot(wheelForward) * cfg.brakeForce * 0.02;
-        }
-        const longitudinalForce = wheelForward.clone().multiplyScalar(longForce);
-        this.body.addForceAtPoint(longitudinalForce, wheel.contactPoint, true);
-
-        wheel.spinAngle += (pointVel.dot(wheelForward) / cfg.wheelRadius) * dt;
-      } else {
-        wheel.grounded = false;
-        wheel.suspensionLength = cfg.suspensionRestLength;
-      }
+      wheel.grounded = this.grounded;
+      wheel.steerAngle = wheel.isFront ? input.steer * cfg.steerAngleMax : 0;
     }
 
-    if (groundedCount > 0 && Math.abs(input.throttle) > 0.01) {
+    const maxSteer = cfg.steerAngleMax;
+
+    // Engine: forward force along the chassis's own forward axis, applied at the center of mass
+    // (no off-center application point, so it can't inject unwanted torque on its own).
+    if (this.grounded && Math.abs(input.throttle) > 0.01 && this.fuel > 0) {
+      const speedFrac = THREE.MathUtils.clamp(Math.abs(this.speedKmh) / cfg.maxSpeedKmh, 0, 1);
+      const powerCurve = Math.max(0, 1 - Math.pow(speedFrac, 1.6)); // tapers to ~0 at top speed
+      const engineForce = forward.clone().multiplyScalar(input.throttle * cfg.enginePower * powerCurve);
+      this.body.addForce(engineForce, true);
+
       const distanceKm = (Math.abs(this.speedKmh) * dt) / 3600;
       this.odometerKm += distanceKm;
       this.fuel = Math.max(0, this.fuel - distanceKm * cfg.fuelConsumptionPerKm);
     }
+
+    // Braking: oppose the current forward velocity component.
+    if (this.grounded && input.brake > 0.01) {
+      const forwardSpeed = velocity.dot(forward);
+      const brakeDir = -Math.sign(forwardSpeed);
+      const brakeForce = forward.clone().multiplyScalar(brakeDir * cfg.brakeForce * input.brake);
+      this.body.addForce(brakeForce, true);
+    }
+
+    // Handbrake: a strong, speed-proportional drag (simple "locked rear wheels" approximation).
+    if (this.grounded && input.handbrake) {
+      const dragForce = velocity.clone().multiplyScalar(-cfg.brakeForce * 0.08);
+      this.body.addForce(dragForce, true);
+    }
+
+    // Steering: yaw torque, scaled by how fast the car is actually moving (no spinning in place,
+    // and a gentle cap so a full steering input at speed can't itself cause a wild spin).
+    if (this.grounded && Math.abs(input.steer) > 0.01) {
+      const speedForSteer = THREE.MathUtils.clamp(Math.abs(this.speedKmh) / 25, 0, 1); // ramps in over ~0-25km/h
+      const steerTorqueGain = 3200;
+      const yawTorque = -input.steer * steerTorqueGain * speedForSteer * Math.sign(this.speedKmh || 1);
+      this.body.addTorque({ x: 0, y: yawTorque, z: 0 }, true);
+    }
+
+    // Visual-only wheel spin, derived from real forward speed (not itself a physics input).
+    for (const wheel of this.wheels) {
+      wheel.spinAngle += (velocity.dot(forward) / cfg.wheelRadius) * dt;
+      wheel.suspensionLength = cfg.suspensionRestLength;
+    }
+
     this.engineRpmFraction = THREE.MathUtils.clamp(Math.abs(this.speedKmh) / cfg.maxSpeedKmh, 0, 1);
 
-    // Safety clamp: a raycast vehicle can spike for one frame if it spawns slightly embedded in
-    // terrain or straddles a chunk boundary during streaming. Cap speed rather than let a single
-    // bad frame turn into a flung, unrecoverable vehicle.
+    this.clampVelocity();
+    void maxSteer; // steerAngle above already applies the max-angle scaling for the wheel visuals
+  }
+
+  /**
+   * Safety clamp: defense-in-depth against any single bad frame (a hard landing at speed on
+   * steep terrain, a chunk-boundary streaming hiccup, a contact-resolution impulse from Rapier's
+   * own solver) turning into an unrecoverable launch. Called both before AND after Rapier's own
+   * world.step() each frame -- a violent single-step contact impulse is produced INSIDE
+   * world.step() itself, so a clamp that only runs before it would not catch that frame's launch
+   * until a full frame late (by which point the chassis may already have moved a meaningful
+   * distance). Running it again immediately after the physics step closes that gap. Vertical
+   * speed is capped more tightly than horizontal: ordinary driving rarely needs much vertical
+   * velocity, so a large vy is almost always a bad contact resolving violently, not legitimate
+   * play, and is worth clamping hard.
+   */
+  clampVelocity(): void {
+    const cfg = this.config;
     const capSpeed = (cfg.maxSpeedKmh / 3.6) * 1.2;
+    const capVy = 4; // m/s -- generous for a jump/bump, far below a launch
     const v = this.body.linvel();
-    const speedSq = v.x * v.x + v.y * v.y + v.z * v.z;
-    if (speedSq > capSpeed * capSpeed) {
-      const scale = capSpeed / Math.sqrt(speedSq);
-      this.body.setLinvel({ x: v.x * scale, y: v.y * scale, z: v.z * scale }, true);
+    let { x, y, z } = v;
+    if (Math.abs(y) > capVy) y = Math.sign(y) * capVy;
+    const horizSpeedSq = x * x + z * z;
+    const capHoriz = capSpeed;
+    if (horizSpeedSq > capHoriz * capHoriz) {
+      const scale = capHoriz / Math.sqrt(horizSpeedSq);
+      x *= scale;
+      z *= scale;
+    }
+    if (x !== v.x || y !== v.y || z !== v.z) {
+      this.body.setLinvel({ x, y, z }, true);
     }
     const av = this.body.angvel();
     const angSpeedSq = av.x * av.x + av.y * av.y + av.z * av.z;
-    const capAng = 2.5; // rad/s
+    const capAng = 2.0; // rad/s
     if (angSpeedSq > capAng * capAng) {
       const scale = capAng / Math.sqrt(angSpeedSq);
       this.body.setAngvel({ x: av.x * scale, y: av.y * scale, z: av.z * scale }, true);
     }
-  }
-
-  private pointVelocity(point: THREE.Vector3, center: THREE.Vector3): THREE.Vector3 {
-    const lin = this.body.linvel();
-    const ang = this.body.angvel();
-    const r = point.clone().sub(center);
-    const angVec = new THREE.Vector3(ang.x, ang.y, ang.z);
-    const tangential = angVec.clone().cross(r);
-    return new THREE.Vector3(lin.x, lin.y, lin.z).add(tangential);
   }
 
   position(): THREE.Vector3 {

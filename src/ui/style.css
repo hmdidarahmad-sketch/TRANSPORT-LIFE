@@ -6,8 +6,12 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 #ui-root > * { pointer-events: auto; }
 
 /* ---------- Main Menu ---------- */
+/* z-index above .hud/.touch-controls: those two are created once and stay in the DOM for the
+   whole session, so once they got explicit z-index values the menu (added later, but with no
+   z-index of its own) started painting BEHIND them -- unreachable New Game button. Same fix
+   applies to .pause-overlay below. */
 .menu-screen {
-  position: absolute; inset: 0;
+  position: absolute; inset: 0; z-index: 10;
   background: radial-gradient(ellipse at center, #1a2636 0%, #070a10 100%);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   color: #eef3fa; text-align: center;
@@ -27,7 +31,10 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 /* The HUD only displays info (stats, speed, minimap) -- it must not swallow taps meant for the
    canvas (camera drag-to-look) or for the touch-control buttons underneath it. Only the few
    real buttons inside it (camera/pause toggles) opt back in to receiving clicks. */
-.hud { position: absolute; inset: 0; color: #fff; pointer-events: none; z-index: 2; }
+/* !important: #ui-root > * { pointer-events: auto } further up (needed so the menu/pause/toast
+   screens are clickable) has higher specificity than a plain .hud rule and was silently winning,
+   so .hud was never actually click-through -- this is what re-asserts "none" on the wrapper. */
+.hud { position: absolute; inset: 0; color: #fff; pointer-events: none !important; z-index: 2; }
 .hud-top-left { position: absolute; top: 14px; left: 14px; background: rgba(10,14,22,0.55); padding: 8px 14px; border-radius: 10px; font-size: 0.85rem; line-height: 1.5; backdrop-filter: blur(4px); }
 .hud-top-right { position: absolute; top: 14px; right: 14px; display: flex; gap: 8px; }
 .hud-icon-btn { width: 40px; height: 40px; border-radius: 10px; background: rgba(10,14,22,0.55); border: none; color: #fff; font-size: 1.1rem; pointer-events: auto; }
@@ -44,7 +51,8 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 /* ---------- Touch Controls ---------- */
 /* z-index above .hud (2) so no HUD panel can visually cover a control button, on top of the
    pointer-events fix above that already stops the HUD from intercepting the taps. */
-.touch-controls { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+/* Same !important reasoning as .hud above. */
+.touch-controls { position: absolute; inset: 0; pointer-events: none !important; z-index: 3; }
 .touch-controls > * { pointer-events: auto; }
 .touch-steer-base { position: absolute; left: 20px; bottom: 90px; width: 110px; height: 60px; border-radius: 30px; background: rgba(255,255,255,0.12); display: flex; align-items: center; }
 .touch-steer-knob { width: 50px; height: 50px; border-radius: 50%; background: rgba(255,255,255,0.35); margin-left: 5px; transition: transform 0.05s linear; }
@@ -59,5 +67,5 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .touch-aux { position: absolute; left: 20px; bottom: 170px; display: flex; gap: 8px; }
 .touch-btn.small { width: 44px; height: 44px; font-size: 0.75rem; background: rgba(255,255,255,0.18); border-radius: 10px; }
 
-.pause-overlay { position: absolute; inset: 0; background: rgba(5,8,14,0.78); display: flex; align-items: center; justify-content: center; color: #fff; }
-.toast { position: absolute; top: 80px; left: 50%; transform: translateX(-50%); background: rgba(20,30,45,0.85); color: #fff; padding: 10px 20px; border-radius: 10px; font-size: 0.9rem; }
+.pause-overlay { position: absolute; inset: 0; z-index: 10; background: rgba(5,8,14,0.78); display: flex; align-items: center; justify-content: center; color: #fff; }
+.toast { position: absolute; top: 80px; left: 50%; transform: translateX(-50%); z-index: 10; background: rgba(20,30,45,0.85); color: #fff; padding: 10px 20px; border-radius: 10px; font-size: 0.9rem; }
